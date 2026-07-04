@@ -1,0 +1,25 @@
+# ============================================================
+# star-cover 依赖清单（Windows + RTX 3080 Ti）
+# ============================================================
+# 注意：PyTorch 不要写在这里！必须按 README 用官方 CUDA 索引单独安装，
+#       否则会装成 CPU 版，3080 Ti 跑不起来。
+#
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+# ------------------------------------------------------------
+
+# ---- Phase 1 必需（最小闭环：分离 + 转换 + 混音）----
+audio-separator[gpu]      # UVR 人声/伴奏分离，自带 BS-Roformer
+rvc-python                # RVC 音色转换推理（独立 pip 包，无需整个 RVC-WebUI）
+pydub                     # 混音
+soundfile                 # 音频读写
+numpy
+huggingface_hub           # 下载歌手模型（download_models.py 用）
+
+# ---- Phase 2 用（分句群星，先装上免得回头再折腾）----
+faster-whisper            # 逐句时间戳转录
+
+# ---- Phase 3 用（GUI）----
+gradio                    # 简单清晰的本地网页界面
+
+# ---- 云后端可选（仅 --backend replicate 时需要）----
+replicate                 # 把"转换"这步外包到云 GPU；本地跑得动就用不上

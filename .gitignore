@@ -1,0 +1,31 @@
+# 模型与产物不进版本库（体积大、版权敏感）
+models/
+output/
+tmp/
+input/
+datasets/
+tools/
+
+# 音频文件
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ckpt
+*.pth
+*.index
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# 运行日志 / 后台进程标记
+*.log
+*.err.log
+*.pid
+
+# 本地打包产物
+*.zip
