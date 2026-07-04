@@ -1,6 +1,6 @@
 # star-cover · AI 群星翻唱工作站
 
-> 🚧 Work in progress：这是一个本地实验项目，当前版本还很粗糙。仓库只放代码与安装脚本，不包含歌手模型、歌曲素材、分离权重、生成音频或训练数据。
+> 🚧 Work in progress：这是一个本地实验项目，当前版本还很粗糙。仓库只放代码与安装脚本，不直接打包歌手模型、歌曲素材、分离权重、生成音频或训练数据。
 >
 > ⚠️ 仅建议用于本地学习与私下试听。不要把生成内容标成真人演唱，不要公开传播或商用未经授权的声音/歌曲。
 
@@ -37,7 +37,7 @@
 ## 🚀 零基础三步走（Windows，推荐）
 
 1. 把压缩包解压到任意位置（建议英文路径，如 `D:\star-cover`），双击 **第1步-安装.bat**。
-   全自动装好 Python 3.10、ffmpeg、全部依赖，并下载周杰伦模型、自检。需联网，约 10-30 分钟。
+   全自动装好 Python 3.10、ffmpeg、全部依赖，并下载默认示例模型、自检。需联网，约 10-30 分钟。
    **中途失败或断网：再双击一次即可续装，不用从头来。**
 2. 把想翻唱的歌（mp3 / flac / wav 都行）放进 `input` 文件夹。
 3. 双击 **第2步-开始翻唱.bat**，按中文菜单选歌、选歌手，等它唱完 → 成品在 `output` 文件夹。
@@ -99,7 +99,15 @@ python check_env.py
 
 ## 四、下载一个歌手模型（Phase 1 只要 1 个就够验证）
 
-**最快**：直接跑 `python download_models.py`，自动下好周杰伦模型(`jaychou.pth`/`jaychou.index`)到 `models/`。
+**最快**：直接跑 `python download_models.py`，自动下好默认示例模型(`jaychou.pth`/`jaychou.index`)到 `models/`。
+
+想多几个示例歌手，可以在新版网页 UI 里点 **下载示例歌手包**，或手动运行：
+
+```powershell
+python download_extra_models.py
+```
+
+这会从公开 Hugging Face 仓库下载若干 `.pth/.index` 到本地 `models/`。模型文件不直接放进 GitHub 仓库：一是单个 `.index` 可能超过 100MB，二是会让 clone 极慢，三是真人音色模型的授权边界并不总是清晰。
 
 想自己找别的歌手，社区现成 RVC 模型主要来源：
 

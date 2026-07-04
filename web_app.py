@@ -325,6 +325,12 @@ def single(req: SingleRequest):
     return {"job": job_id}
 
 
+@app.post("/api/models/download-extra")
+def download_extra_models():
+    job_id = start_job("models", ["download_extra_models.py"])
+    return {"job": job_id}
+
+
 @app.post("/api/group/generate")
 def generate_plan(req: GeneratePlanRequest):
     song = song_path(req.song)
@@ -605,6 +611,7 @@ HTML = r"""<!doctype html>
             <div class="field"><span class="label">伴奏 dB</span><input id="singleInstGain" type="number" value="-1" step=".5"></div>
           </div>
           <button id="singleRun" class="primary">开始转换</button>
+          <button id="downloadModels" class="ghost" style="width:100%; margin-top:10px">下载示例歌手包</button>
           <div id="singleResult"></div>
           <div id="singleLog" class="log"></div>
           <p class="hint">单歌手是最小闭环：先用它确认音质 OK，再去群星分句。</p>
@@ -766,6 +773,24 @@ HTML = r"""<!doctype html>
           instGain: Number($('singleInstGain').value || 0)
         })});
         await pollJob(res.job, $('singleLog'), (job) => { $('singleResult').innerHTML = resultMarkup(job.result.output); });
+      } catch (err) {
+        setLog($('singleLog'), `出错：${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    $('downloadModels').onclick = async () => {
+      const btn = $('downloadModels');
+      btn.disabled = true;
+      $('singleResult').innerHTML = '';
+      setLog($('singleLog'), '开始下载示例歌手包。');
+      try {
+        const res = await api('/api/models/download-extra', { method:'POST', body: '{}' });
+        await pollJob(res.job, $('singleLog'), async () => {
+          await loadState();
+          setLog($('singleLog'), '示例歌手包下载完成。');
+        });
       } catch (err) {
         setLog($('singleLog'), `出错：${err.message}`);
       } finally {
