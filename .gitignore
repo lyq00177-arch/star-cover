@@ -5,6 +5,7 @@ tmp/
 input/
 datasets/
 tools/
+training/
 
 # 音频文件
 *.wav

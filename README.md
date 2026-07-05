@@ -226,12 +226,36 @@ python cli_phase2.py render --plan output\张敬轩-樱花树下_plan.json
 
 ---
 
+## 十、训练自己的音色（一条龙，可选）
+
+不想只用社区现成模型？可以自己上传素材，训练出专属音色（比如某歌手某时期的现场嗓、或你自己的声音），训完**自动出现在翻唱页的歌手列表**，无缝接上前面的整首/群星翻唱。
+
+> ⚠️ 训练最吃显卡，只在有 N 卡（CUDA）时有意义。3080 Ti 上一个音色约 1 小时。没 N 卡时数据准备能做，训练那步会极慢，不建议。
+
+**① 装训练功能（一次性）**：双击 **第3步-安装训练.bat**。它会下载训练内核 Applio、建一套**独立环境**（约 5-8GB），**和翻唱环境完全隔离，装坏也不影响已能用的翻唱**。
+
+**② 用网页训练（傻瓜一键）**：双击「第2步」打开网页 → 切到第 3 个标签 **训练音色**，从上到下三步：
+1. 给这个声音起个名字（会成为歌手列表里的名字，如 `周杰伦巅峰`）。
+2. 把演唱会视频 / 清唱录音拖进来（mp4/mkv/mp3/wav… 都行，可多选）。
+3. 点 **🚀 开始训练** —— 就这一个按钮。它会自动分离人声、切片、训练，你只看一个进度条。
+
+训完切回 **单歌手翻唱**，新音色就在歌手列表里，选它翻唱一首试听。训练轮数等参数都在「高级设置」里折叠着，默认就挺好，不用管。
+
+**素材建议**：20-40 分钟**干净人声**，现场独唱 / 返场清唱最佳；避开观众欢呼、多人合唱、主持说话。**质量比时长更重要**，别把录音室温柔唱腔和现场破音混在一个模型里。华语歌手嵌入器保持默认 `chinese-hubert-base`（咬字更准）。
+
+> 命令行党也可以：`python cli_train.py prepare --name 周杰伦巅峰 --src input/live.mp4` 然后 `python cli_train.py train --name 周杰伦巅峰 --epochs 300`。
+>
+> 版权与伦理：训练模仿音色仅供本地自娱与私下试听。**不要**标成真人演唱、不要公开发布或商用未经授权的声音。
+
+---
+
 ## 路线图
 
 - [x] **Phase 1**：整首单歌手转换（本文档）—— 先证明链路跑通
 - [x] **Phase 2**：群星分句（`cli_phase2.py`，两步式 transcribe/render）—— 已完成
-- [ ] **Phase 3**：Gradio GUI。拖入歌曲 → 句子表格选歌手 → 一键生成 → 试听导出
-- [ ] **Phase 4**：群星预设保存、批量队列、和声叠加
+- [x] **Phase 3**：网页 GUI（`web_app.py`，整首 / 群星 / 训练三合一）—— 已完成
+- [x] **Phase 4**：一条龙训练自己的音色（`core/train.py` + `cli_train.py` + 训练页）—— 已完成
+- [ ] **Phase 5**：群星预设保存、批量队列、和声叠加
 
 ---
 
@@ -245,17 +269,24 @@ star-cover/
 ├── start.py           # 交互菜单入口
 ├── requirements.txt
 ├── check_env.py       # 环境自检
+├── web_app.py         # 当前主界面（整首 / 群星 / 训练三合一，被第2步.bat 调用）
 ├── cli_phase1.py      # Phase 1：整首单歌手转换
 ├── cli_phase2.py      # Phase 2：群星分句（transcribe / render）
+├── cli_train.py       # Phase 4：训练命令行（prepare / train）
 ├── download_models.py # 一键下歌手模型
-├── install_windows.ps1 # Windows 全自动装环境（被第1步.bat 调用）
+├── install_windows.ps1      # Windows 全自动装环境（被第1步.bat 调用）
+├── install_train_windows.ps1 # 装训练内核 Applio + 独立环境（被第3步.bat 调用）
+├── 第3步-安装训练.bat  # 双击：装训练功能（可选）
 ├── core/
 │   ├── separate.py    # 人声/伴奏分离 (BS-Roformer)
 │   ├── transcribe.py  # Whisper 分句（Phase 2）
 │   ├── segment.py     # 切分 + 群星拼接（Phase 2）
 │   ├── convert.py     # RVC 音色转换（可插拔：local/replicate）
+│   ├── train.py       # 训练封装：数据准备 + 调 Applio 四步 + 产物进 models/
 │   └── mix.py         # 混音
-├── models/            # 你下载的歌手模型（不进版本库）
+├── models/            # 歌手模型：下载的 + 你训练出的（不进版本库）
+├── datasets/          # 训练素材与切好的人声（不进版本库）
+├── training/          # 训练内核 Applio 及其独立环境（不进版本库）
 ├── input/             # 放原曲
 ├── tmp/               # 中间文件
 └── output/            # 成品

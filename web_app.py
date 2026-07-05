@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -25,14 +26,16 @@ INPUT = ROOT / "input"
 MODELS = ROOT / "models"
 OUTPUT = ROOT / "output"
 TMP = ROOT / "tmp"
+DATASETS = ROOT / "datasets"          # 训练素材：datasets/<音色名>/（raw/ 放原始素材，*.wav 为切好的人声）
 PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".wma"}
+MEDIA_EXTS = AUDIO_EXTS | {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts"}
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 
 
 def ensure_dirs():
-    for path in (INPUT, MODELS, OUTPUT, TMP):
+    for path in (INPUT, MODELS, OUTPUT, TMP, DATASETS):
         path.mkdir(parents=True, exist_ok=True)
 
 
@@ -70,6 +73,37 @@ def plan_names():
 def output_names():
     ensure_dirs()
     return sorted(p.name for p in OUTPUT.iterdir() if p.is_file())
+
+
+def dataset_raw_dir(name):
+    """某音色的原始素材目录 datasets/<名>/raw/（上传的音视频落这里）。"""
+    d = DATASETS / safe_filename(name) / "raw"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def dataset_infos():
+    """列出所有训练素材集及其状态，供前端展示与选择。
+
+    raw = 已上传但还没准备的素材数；clips = 已切好的人声 wav 数（>0 才能训练）。
+    """
+    ensure_dirs()
+    infos = []
+    for d in sorted(p for p in DATASETS.iterdir() if p.is_dir()):
+        raw = d / "raw"
+        raw_count = len([p for p in raw.iterdir() if p.suffix.lower() in MEDIA_EXTS]) if raw.exists() else 0
+        clips = list(d.glob("*.wav"))
+        infos.append({"name": d.name, "raw": raw_count, "clips": len(clips), "ready": bool(clips)})
+    return infos
+
+
+def train_ready():
+    """训练内核（Applio + 独立环境）是否已装好。未装时前端引导跑第3步。"""
+    try:
+        from core.train import training_available
+        return bool(training_available())
+    except Exception:
+        return False
 
 
 def model_path(name):
@@ -265,6 +299,21 @@ class RenderPlanRequest(BaseModel):
     instGain: float = -1.0
 
 
+class PrepareRequest(BaseModel):
+    name: str
+    cleanVocals: bool = False   # 素材已是干净清唱时置 True，跳过 BS-Roformer 分离
+
+
+class TrainRequest(BaseModel):
+    name: str
+    epochs: int = 300
+    sampleRate: int = 40000
+    f0method: str = "rmvpe"
+    embedder: str = "chinese-hubert-base"
+    batchSize: int = 8
+    cleanVocals: bool = False   # 高级项：素材已是干净清唱时置 True，跳过人声分离
+
+
 ensure_dirs()
 app = FastAPI(title="star-cover")
 app.add_middleware(
@@ -274,6 +323,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/output", StaticFiles(directory=str(OUTPUT)), name="output")
+
+
+# 浏览器上传训练素材需要 python-multipart。缺它时**不注册**上传路由（否则 FastAPI
+# 会在启动时报错，连累已跑通的翻唱界面）；前端据 uploadReady 改用"放进文件夹"兜底。
+try:
+    from fastapi import File, Form, UploadFile
+
+    @app.post("/api/train/upload")
+    async def train_upload(name: str = Form(...), files: list[UploadFile] = File(...)):
+        if not (name or "").strip():
+            raise HTTPException(status_code=400, detail="请先填音色名")
+        raw = dataset_raw_dir(safe_filename(name).strip())
+        saved = []
+        for up in files:
+            dest = raw / safe_filename(Path(up.filename).name)
+            with open(dest, "wb") as f:
+                while chunk := await up.read(1 << 20):  # 1MB 一块，流式写盘，大视频也不吃内存
+                    f.write(chunk)
+            saved.append(dest.name)
+        return {"saved": saved, "dataset": raw.parent.name}
+
+    UPLOAD_READY = True
+except Exception:
+    UPLOAD_READY = False
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -293,6 +366,9 @@ def state():
         "plans": plan_names(),
         "outputs": output_names(),
         "device": detect_device_label(),
+        "datasets": dataset_infos(),
+        "trainReady": train_ready(),
+        "uploadReady": UPLOAD_READY,
     }
 
 
@@ -391,6 +467,89 @@ def render_plan(req: RenderPlanRequest):
     ]
     job_id = start_job("render", args, {"output": out.name, "plan": edited.name})
     return {"job": job_id, "plan": edited.name}
+
+
+@app.post("/api/train/prepare")
+def train_prepare(req: PrepareRequest):
+    if not (req.name or "").strip():
+        raise HTTPException(status_code=400, detail="请先填音色名")
+    name = safe_filename(req.name).strip()
+    raw = dataset_raw_dir(name)
+    if not any(p.suffix.lower() in MEDIA_EXTS for p in raw.iterdir()):
+        raise HTTPException(status_code=400, detail=f"datasets/{name}/raw 里还没有素材，先上传或放入音视频文件")
+    args = ["cli_train.py", "prepare", "--name", name, "--src-dir", str(raw)]
+    if req.cleanVocals:
+        args.append("--clean-vocals")
+    job_id = start_job("dataset", args, {"dataset": name})
+    return {"job": job_id}
+
+
+@app.post("/api/train/start")
+def train_start(req: TrainRequest):
+    if not train_ready():
+        raise HTTPException(status_code=400, detail="训练内核未安装，请先双击「第3步-安装训练.bat」")
+    if not (req.name or "").strip():
+        raise HTTPException(status_code=400, detail="请先填音色名")
+    name = safe_filename(req.name).strip()
+    ds = DATASETS / name
+    if not ds.exists() or not any(ds.glob("*.wav")):
+        raise HTTPException(status_code=400, detail=f"数据集 {name} 还没准备好（没有切好的人声），先点『准备数据』")
+    args = [
+        "cli_train.py", "train",
+        "--name", name,
+        "--epochs", str(req.epochs),
+        "--sample-rate", str(req.sampleRate),
+        "--f0method", req.f0method,
+        "--embedder", req.embedder,
+        "--batch-size", str(req.batchSize),
+    ]
+    job_id = start_job("train", args, {"dataset": name})
+    return {"job": job_id}
+
+
+@app.post("/api/train/run")
+def train_run(req: TrainRequest):
+    """一条龙：准备数据 + 训练，一个任务连着做完（网页「开始训练」大按钮走这条）。"""
+    if not train_ready():
+        raise HTTPException(status_code=400, detail="训练内核未安装，请先双击「第3步-安装训练.bat」")
+    if not (req.name or "").strip():
+        raise HTTPException(status_code=400, detail="请先给这个声音起个名字")
+    name = safe_filename(req.name).strip()
+    raw = dataset_raw_dir(name)
+    if not any(p.suffix.lower() in MEDIA_EXTS for p in raw.iterdir()):
+        raise HTTPException(status_code=400, detail="还没有素材：先把演唱会视频/录音拖进上传框")
+    args = [
+        "cli_train.py", "auto",
+        "--name", name,
+        "--src-dir", str(raw),
+        "--epochs", str(req.epochs),
+        "--sample-rate", str(req.sampleRate),
+        "--f0method", req.f0method,
+        "--embedder", req.embedder,
+        "--batch-size", str(req.batchSize),
+    ]
+    if req.cleanVocals:
+        args.append("--clean-vocals")
+    job_id = start_job("train", args, {"dataset": name})
+    return {"job": job_id}
+
+
+@app.post("/api/train/open-folder")
+def train_open_folder(req: PrepareRequest):
+    """在用户机器上弹出该音色的 raw 素材文件夹（本地工具专属便利）。"""
+    if not (req.name or "").strip():
+        raise HTTPException(status_code=400, detail="请先填音色名")
+    raw = dataset_raw_dir(safe_filename(req.name).strip())
+    try:
+        if os.name == "nt":
+            os.startfile(str(raw))  # noqa: S606 - 本地打开文件夹
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(raw)])
+        else:
+            subprocess.Popen(["xdg-open", str(raw)])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"path": str(raw)}
 
 
 @app.get("/api/job/{job_id}")
@@ -565,6 +724,26 @@ HTML = r"""<!doctype html>
     audio { width:100%; margin-top:12px; }
     .result-link { color:#ff8dbc; display:inline-block; margin-top:12px; text-decoration:none; }
     .hint { color:#847b88; font-size:12px; line-height:1.65; margin-top:14px; }
+    .hint b { color:#d8cdd6; }
+    .dropzone { border:1.5px dashed rgba(255,255,255,.22); border-radius:14px; padding:30px 18px; text-align:center; cursor:pointer; transition:border-color .15s ease, background .15s ease; }
+    .dropzone:hover { border-color:rgba(255,79,146,.5); }
+    .dropzone.drag { border-color:var(--hot); background:rgba(255,79,146,.07); }
+    .dz-big { font-size:16px; margin-bottom:7px; }
+    .dz-sub { color:#847b88; font-size:12px; line-height:1.6; }
+    .train-card { max-width: 640px; margin: 0 auto; }
+    .train-step { display:grid; grid-template-columns: 40px 1fr; gap:16px; align-items:start; padding:18px 0; border-bottom:1px solid rgba(255,255,255,.07); }
+    .train-step:last-of-type { border-bottom:0; }
+    .step-no { width:34px; height:34px; border-radius:50%; display:grid; place-items:center; font-weight:800; color:#fff; background:linear-gradient(135deg,#ff4f92,#db2e72); box-shadow:0 8px 22px rgba(255,79,146,.28); }
+    .step-body { min-width:0; }
+    .step-title { font-size:16px; font-weight:680; margin-bottom:10px; }
+    .train-input { width:100%; color:var(--text); border:1px solid rgba(255,255,255,.12); background:rgba(0,0,0,.22); border-radius:10px; padding:12px; outline:none; }
+    .train-input:focus { border-color:rgba(255,79,146,.65); }
+    #trainBtn { width:100%; }
+    .advanced { margin:16px 0 4px; border-top:1px solid rgba(255,255,255,.07); padding-top:14px; }
+    .advanced summary { cursor:pointer; color:#9c93a4; font-size:13px; list-style:none; user-select:none; }
+    .advanced summary::-webkit-details-marker { display:none; }
+    .advanced summary::before { content:"▸ "; }
+    .advanced[open] summary::before { content:"▾ "; }
     @media (max-width: 980px) {
       .shell { width: min(100vw - 28px, 760px); }
       .grid-single { grid-template-columns: 1fr; }
@@ -590,6 +769,7 @@ HTML = r"""<!doctype html>
       <div class="tabs">
         <button class="tab active" data-mode="single"><span class="num">1</span>单歌手翻唱</button>
         <button class="tab" data-mode="group"><span class="num">2</span>群星分句</button>
+        <button class="tab" data-mode="train"><span class="num">3</span>训练音色</button>
       </div>
     </section>
 
@@ -665,6 +845,70 @@ HTML = r"""<!doctype html>
         <div id="groupLog" class="log"></div>
       </div>
     </section>
+
+    <section id="train" class="mode">
+      <div id="trainNotReady" class="panel panel-pad" style="display:none; border-color: var(--line-strong); margin-bottom:18px">
+        <div class="eyebrow">训练功能未安装</div>
+        <p class="lead" style="margin:0 0 6px; font-size:15px">训练要用到专门的内核（Applio）和一套独立环境，还没装好。它<b>装在单独的文件夹、不会影响你已经能用的翻唱功能</b>。</p>
+        <p class="hint" style="margin:0">请双击项目里的 <b>「第3步-安装训练.bat」</b>，装完刷新本页即可。首次约需下载 2-3GB（内核+预训练权重）。</p>
+      </div>
+
+      <div class="panel panel-pad train-card">
+        <div class="train-step">
+          <span class="step-no">1</span>
+          <div class="step-body">
+            <div class="step-title">给这个声音起个名字</div>
+            <input id="trainName" type="text" placeholder="例如：周杰伦巅峰 / 我自己" class="train-input">
+          </div>
+        </div>
+
+        <div class="train-step">
+          <span class="step-no">2</span>
+          <div class="step-body">
+            <div class="step-title">把视频 / 录音拖进来</div>
+            <div id="dropzone" class="dropzone">
+              <div class="dz-big">把演唱会视频 / 清唱录音拖到这里</div>
+              <div class="dz-sub">mp3 / wav / mp4 / mkv 等都行，可一次多选，也可点这里选文件</div>
+              <input id="fileInput" type="file" multiple style="display:none">
+            </div>
+            <div id="uploadList" class="hint" style="margin-top:10px"></div>
+            <button id="openFolder" class="ghost" style="width:100%; margin-top:10px; display:none">打开素材文件夹（放大文件更快）</button>
+            <p class="hint" style="margin-top:10px">最好 20-40 分钟<b>干净的独唱</b>：现场独唱、清唱最佳；别用有观众欢呼、多人合唱、说话的段落。宁缺毋滥。</p>
+          </div>
+        </div>
+
+        <div class="train-step">
+          <span class="step-no">3</span>
+          <div class="step-body">
+            <button id="trainBtn" class="primary" style="font-size:16px; padding:16px">🚀 开始训练</button>
+            <p class="hint">点一下就行——它会自动分离人声、切片、训练，你只看一个进度条。有英伟达显卡才跑得动，3080 Ti 约一小时。<b>训完自动出现在「单歌手翻唱」的歌手列表</b>。</p>
+          </div>
+        </div>
+
+        <details class="advanced">
+          <summary>高级设置（不用管，默认就挺好）</summary>
+          <div class="split" style="margin-top:14px">
+            <div class="field"><span class="label">训练轮数</span><input id="trainEpochs" type="number" value="300" step="10"></div>
+            <div class="field"><span class="label">批大小</span><input id="trainBatch" type="number" value="8" step="1"></div>
+          </div>
+          <div class="split">
+            <div class="field"><span class="label">采样率</span><select id="trainSR"><option value="40000">40k</option><option value="48000">48k</option><option value="32000">32k</option></select></div>
+            <div class="field"><span class="label">音高算法</span><select id="trainF0"><option>rmvpe</option><option>crepe</option><option>fcpe</option></select></div>
+          </div>
+          <div class="field">
+            <span class="label">嵌入器（华语歌手保持 chinese-hubert-base）</span>
+            <select id="trainEmbedder"><option>chinese-hubert-base</option><option>contentvec</option><option>japanese-hubert-base</option><option>korean-hubert-base</option></select>
+          </div>
+          <label class="hint" style="display:flex; align-items:center; gap:8px; margin:0">
+            <input id="cleanVocals" type="checkbox" style="width:16px; height:16px; accent-color:var(--hot)">
+            素材本身已是干净清唱（跳过人声分离，更快）
+          </label>
+        </details>
+
+        <div id="trainResult"></div>
+        <div id="trainLog" class="log"></div>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -705,6 +949,14 @@ HTML = r"""<!doctype html>
       renderArtistGrid();
       renderWave();
       updateSongHeader();
+      renderTrain();
+    }
+    function renderTrain() {
+      // 训练内核没装好时，顶部显示安装引导并禁用大按钮
+      $('trainNotReady').style.display = state.trainReady ? 'none' : 'block';
+      $('trainBtn').disabled = !state.trainReady;
+      // 浏览器上传不可用时，露出"打开文件夹"兜底
+      $('openFolder').style.display = state.uploadReady ? 'none' : 'block';
     }
     function fillSelect(select, values, modelLabels = false) {
       select.innerHTML = '';
@@ -909,6 +1161,73 @@ HTML = r"""<!doctype html>
       } finally {
         btn.disabled = false;
       }
+    };
+
+    // ---------- 训练音色 ----------
+    function trainingName() { return ($('trainName').value || '').trim(); }
+
+    async function uploadFiles(fileList) {
+      const name = trainingName();
+      if (!name) { setLog($('trainLog'), '请先在第 1 步填一个名字，再拖素材进来。'); return; }
+      if (!fileList || !fileList.length) return;
+      if (!state.uploadReady) {
+        setLog($('trainLog'), '浏览器上传未启用。请点「打开素材文件夹」把文件放进去，再点『开始训练』。');
+        return;
+      }
+      const form = new FormData();
+      form.append('name', name);
+      [...fileList].forEach(f => form.append('files', f));
+      $('uploadList').textContent = `上传中… ${fileList.length} 个文件`;
+      try {
+        const res = await fetch('/api/train/upload', { method:'POST', body: form });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        $('uploadList').innerHTML = `已添加：${data.saved.map(escapeHtml).join('、')}`;
+        await loadState();
+      } catch (err) {
+        $('uploadList').textContent = '';
+        setLog($('trainLog'), `上传失败：${err.message}`);
+      }
+    }
+
+    const dz = $('dropzone');
+    dz.onclick = () => $('fileInput').click();
+    $('fileInput').onchange = (e) => uploadFiles(e.target.files);
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+    dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('drag'); uploadFiles(e.dataTransfer.files); });
+
+    $('openFolder').onclick = async () => {
+      const name = trainingName();
+      if (!name) { setLog($('trainLog'), '请先在第 1 步填名字。'); return; }
+      try { await api('/api/train/open-folder', { method:'POST', body: JSON.stringify({ name }) }); }
+      catch (err) { setLog($('trainLog'), `打不开文件夹：${err.message}`); }
+    };
+
+    // 一个大按钮：准备数据 + 训练一条龙（后端 /api/train/run 连着做完）
+    $('trainBtn').onclick = async () => {
+      const btn = $('trainBtn'); btn.disabled = true;
+      $('trainResult').innerHTML = '';
+      setLog($('trainLog'), '开始了——它会先分离人声、切片，再训练。这一步较久，下面日志会一直刷新，放着别关。');
+      try {
+        const name = trainingName();
+        if (!name) throw new Error('请先在第 1 步给这个声音起个名字');
+        const res = await api('/api/train/run', { method:'POST', body: JSON.stringify({
+          name,
+          epochs: Number($('trainEpochs').value || 300),
+          sampleRate: Number($('trainSR').value || 40000),
+          f0method: $('trainF0').value,
+          embedder: $('trainEmbedder').value,
+          batchSize: Number($('trainBatch').value || 8),
+          cleanVocals: $('cleanVocals').checked
+        })});
+        await pollJob(res.job, $('trainLog'), async () => {
+          await loadState();
+          $('trainResult').innerHTML = `<div class="hint" style="color:var(--ok)">✅ 训练完成！音色「${escapeHtml(name)}」已加入「单歌手翻唱」的歌手列表，去试唱吧。</div>`;
+        });
+      } catch (err) {
+        setLog($('trainLog'), `出错：${err.message}`);
+      } finally { btn.disabled = false; }
     };
 
     loadState().catch(err => {

@@ -18,8 +18,11 @@ huggingface_hub           # 下载歌手模型（download_models.py 用）
 # ---- Phase 2 用（分句群星，先装上免得回头再折腾）----
 faster-whisper            # 逐句时间戳转录
 
-# ---- Phase 3 用（GUI）----
-gradio                    # 简单清晰的本地网页界面
+# ---- Phase 3 用（GUI，当前主界面 web_app.py）----
+gradio                    # 旧版 gui.py 用；也顺带带来 fastapi/uvicorn/multipart
+fastapi                   # web_app.py 后端（显式列出，别只靠 gradio 传递依赖）
+uvicorn                   # 跑 web_app.py 的 ASGI 服务器
+python-multipart          # 训练页浏览器上传素材用；缺它自动退回“放进文件夹”方式
 
 # ---- 云后端可选（仅 --backend replicate 时需要）----
 replicate                 # 把"转换"这步外包到云 GPU；本地跑得动就用不上
